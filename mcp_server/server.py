@@ -73,7 +73,8 @@ def executer_sql(sql: str, max_lignes: int = 200) -> dict:
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True))
 async def poser_question(question: str, max_lignes: int = 200) -> dict:
     """Répond à une question en langage naturel sur Parcoursup : le serveur génère
-    lui-même la requête SQL avec un modèle Claude, l'exécute et renvoie le SQL,
+    lui-même la requête SQL avec un modèle Claude (API Anthropic, ou Claude Code
+    sur l'abonnement de l'utilisateur), l'exécute et renvoie le SQL,
     son explication, les hypothèses retenues et le résultat. Une requête qui échoue
     est corrigée automatiquement une fois."""
     try:
@@ -81,24 +82,27 @@ async def poser_question(question: str, max_lignes: int = 200) -> dict:
     except SQLError as exc:
         return {"question": question, "erreur": str(exc)}
 
-    messages: list[dict] = [{"role": "user", "content": question}]
-    essais = []
-    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+    essais: list[dict] = []
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
+    cout_equivalent = 0.0
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            gen = await anyio.to_thread.run_sync(t2s.generate, messages)
+            gen = await anyio.to_thread.run_sync(t2s.generate, question, list(essais))
         except GenerationError as exc:
             return {"question": question, "erreur": str(exc), "essais": essais}
-        usage["input_tokens"] += gen.input_tokens
-        usage["output_tokens"] += gen.output_tokens
-        usage["cache_read_tokens"] += gen.cache_read_tokens
+        for k in usage:
+            usage[k] += gen.usage.get(k, 0)
+        if gen.cout_equivalent_api_usd is not None:
+            cout_equivalent += gen.cout_equivalent_api_usd
         base = {
             "question": question,
             "sql": gen.sql,
             "explication": gen.explication,
             "hypotheses": gen.hypotheses,
             "modele": gen.model,
+            "moteur": gen.backend,
             "usage": usage,
+            **({"cout_equivalent_api_usd": round(cout_equivalent, 4)} if gen.backend == "claude-cli" else {}),
         }
         if not gen.sql:
             return {**base, "resultat": None, "essais": essais}
@@ -109,14 +113,6 @@ async def poser_question(question: str, max_lignes: int = 200) -> dict:
             essais.append({"sql": gen.sql, "erreur": str(exc)})
             if attempt == MAX_ATTEMPTS:
                 return {**base, "erreur": str(exc), "essais": essais}
-            messages += [
-                {"role": "assistant", "content": f'{{"sql": {gen.sql!r}}}'},
-                {
-                    "role": "user",
-                    "content": f"Cette requête a échoué avec l'erreur : {exc}. "
-                    "Corrige-la en respectant le schéma.",
-                },
-            ]
     raise AssertionError("unreachable")
 
 

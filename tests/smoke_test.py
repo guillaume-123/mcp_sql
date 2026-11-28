@@ -1,9 +1,10 @@
 """Test de bout en bout : lance le serveur en stdio et appelle ses outils.
 
     python tests/smoke_test.py            # options A + sécurité
-    python tests/smoke_test.py --llm      # ajoute l'option B (nécessite ANTHROPIC_API_KEY)
+    python tests/smoke_test.py --llm      # ajoute l'option B (API si ANTHROPIC_API_KEY, sinon Claude Code)
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -24,7 +25,8 @@ def payload(res):
 
 
 async def main(llm: bool) -> int:
-    params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(ROOT))
+    params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(ROOT),
+                                    env=dict(os.environ))
     failures = 0
     async with Client(params) as c:
         tools = await c.list_tools()

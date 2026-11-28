@@ -18,15 +18,26 @@ Le serveur (`mcp_server/`, SDK MCP officiel 2.x, transport stdio) expose trois o
 |---|---|---|
 | `decrire_schema(tables?)` | – | – (renvoie le schéma documenté) |
 | `executer_sql(sql, max_lignes=200)` | Option A | le client (ex. Claude Desktop) |
-| `poser_question(question, max_lignes=200)` | Option B | le serveur, via l'API Anthropic (une correction automatique en cas d'erreur SQL) |
+| `poser_question(question, max_lignes=200)` | Option B | le serveur, avec un modèle Claude (une correction automatique en cas d'erreur SQL) |
 
 Sécurité : base ouverte en lecture seule, *authorizer* SQLite qui n'autorise que la lecture, une seule instruction par appel, délai maximal (10 s) et 1000 lignes au plus.
+
+### Moteur de l'option B
+
+`poser_question` peut utiliser deux moteurs :
+
+- **`claude-cli`** : le serveur lance Claude Code en mode non interactif (`claude -p`), sans outils ni serveur MCP, avec un prompt système dédié et une sortie JSON contrainte. Il utilise la connexion de Claude Code, donc un **abonnement Claude** suffit (pas de clé API). Prérequis : Claude Code installé et connecté (`claude`, puis `/login`). La consommation est imputée aux quotas de l'abonnement ; le « coût équivalent API » renvoyé est indicatif et n'est pas facturé.
+- **`api`** : appel direct à l'API Anthropic (`ANTHROPIC_API_KEY`, usage facturé). Plus rapide, sans dépendre de Claude Code.
+
+Par défaut (`auto`), le serveur utilise `api` si `ANTHROPIC_API_KEY` est définie, sinon `claude-cli`.
 
 Variables d'environnement :
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | – | requise pour `poser_question` |
+| `PARCOURSUP_LLM_BACKEND` | `auto` | moteur de `poser_question` : `auto`, `claude-cli` ou `api` |
+| `ANTHROPIC_API_KEY` | – | requise seulement pour le moteur `api` |
+| `PARCOURSUP_CLI_TIMEOUT` | `300` | délai maximal d'un appel à `claude -p`, en secondes |
 | `PARCOURSUP_LLM_MODEL` | `claude-opus-5-5` | modèle utilisé par `poser_question` |
 | `PARCOURSUP_LLM_EFFORT` | `medium` | effort du modèle (`low` à `max`) |
 | `PARCOURSUP_DB` | `data/parcoursup.db` | chemin de la base |
@@ -37,7 +48,7 @@ Variables d'environnement :
 Claude Code :
 
 ```bash
-claude mcp add parcoursup-sql -e ANTHROPIC_API_KEY=sk-ant-... -- /chemin/vers/mcp_sql/.venv/bin/python -m mcp_server
+claude mcp add parcoursup-sql -e PYTHONPATH=/chemin/vers/mcp_sql -- /chemin/vers/mcp_sql/.venv/bin/python -m mcp_server
 ```
 
 Claude Desktop (`claude_desktop_config.json`) :
@@ -48,18 +59,19 @@ Claude Desktop (`claude_desktop_config.json`) :
     "parcoursup-sql": {
       "command": "/chemin/vers/mcp_sql/.venv/bin/python",
       "args": ["-m", "mcp_server"],
-      "cwd": "/chemin/vers/mcp_sql",
-      "env": { "ANTHROPIC_API_KEY": "sk-ant-..." }
+      "env": { "PYTHONPATH": "/chemin/vers/mcp_sql" }
     }
   }
 }
 ```
 
+La clé `cwd` n'est pas prise en compte par Claude Code : `PYTHONPATH` permet à Python de trouver le module. Avec Claude Desktop, le moteur `claude-cli` exige que la commande `claude` soit dans le `PATH` du serveur ; sinon, ajoutez `"PATH"` ou `"ANTHROPIC_API_KEY"` à `env`.
+
 ### Test
 
 ```bash
 .venv/bin/python tests/smoke_test.py         # option A + contrôles de sécurité
-.venv/bin/python tests/smoke_test.py --llm   # ajoute l'option B (appel payant à l'API)
+.venv/bin/python tests/smoke_test.py --llm   # ajoute l'option B (moteur auto)
 ```
 
 ## Données : Parcoursup 2021-2025
@@ -94,14 +106,15 @@ Le script `scripts/build_db.py` (sans dépendance externe) télécharge les fich
 `eval/questions.json` contient 13 questions de référence (agrégations, jointures, évolutions pluriannuelles, pièges de définition, question hors périmètre), chacune avec une requête SQL de référence vérifiée.
 
 ```bash
-.venv/bin/python eval/run_eval.py --dry-run          # vérifie la chaîne, sans appel à l'API
-.venv/bin/python eval/run_eval.py --mode both        # A et B (payant, ANTHROPIC_API_KEY requise)
+.venv/bin/python eval/run_eval.py --dry-run                 # vérifie la chaîne, sans appel au modèle
+.venv/bin/python eval/run_eval.py --backend claude-cli      # A et B sur l'abonnement Claude
+.venv/bin/python eval/run_eval.py --backend api             # A et B sur l'API (payant)
 .venv/bin/python eval/run_eval.py --mode b --only q09_pass_evolution_taux
 ```
 
-- **Option A** : un agent Claude utilise les outils MCP `decrire_schema` et `executer_sql` via un vrai client MCP ; le dernier `executer_sql` réussi est retenu.
+- **Option A** : un agent Claude utilise les outils MCP `decrire_schema` et `executer_sql` ; le dernier `executer_sql` réussi est retenu. Avec `claude-cli`, c'est Claude Code lui-même qui est le client MCP (avec son prompt système habituel, complété d'une consigne) ; avec `api`, une boucle d'agent minimale.
 - **Option B** : l'outil `poser_question`.
-- **Notation** : le résultat est comparé à celui de la référence colonne par colonne (noms ignorés, tolérance numérique de 0,1 ou 0,5 %). Mesures : exactitude, durée, nombre d'appels à l'API, coût estimé (tarifs Opus 5.5).
+- **Notation** : le résultat est comparé à celui de la référence colonne par colonne (noms ignorés, tolérance numérique de 0,1 ou 0,5 %). Mesures : exactitude, durée, nombre d'appels au modèle, coût (estimé aux tarifs Opus 5.5 pour `api`, équivalent indicatif non facturé pour `claude-cli`).
 - **Limites** : 13 questions ne suffisent pas à conclure statistiquement ; une réponse juste sous une autre forme (ex. pourcentage exprimé en fraction) est comptée fausse ; la question hors périmètre n'est notée automatiquement que si aucune requête n'est exécutée.
 
 Les résultats détaillés sont écrits dans `eval/results/` (non versionné).

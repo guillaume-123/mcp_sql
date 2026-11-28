@@ -2,21 +2,24 @@
 """Compare les options A et B du serveur MCP sur les questions de eval/questions.json.
 
 - Option A : un agent Claude reçoit les outils MCP `decrire_schema` et `executer_sql`
-  (exposés par le serveur, appelés via un vrai client MCP) et écrit lui-même le SQL.
-  Le résultat retenu est celui du dernier `executer_sql` réussi.
-- Option B : l'outil MCP `poser_question` génère et exécute le SQL côté serveur.
+  et écrit lui-même le SQL. Le résultat retenu est celui du dernier `executer_sql` réussi.
+  Moteur « claude-cli » : Claude Code (`claude -p`) est le client MCP, sur l'abonnement.
+  Moteur « api » : boucle d'agent sur l'API Anthropic, outils appelés via un client MCP.
+- Option B : l'outil MCP `poser_question` génère et exécute le SQL côté serveur
+  (même choix de moteur, transmis au serveur par PARCOURSUP_LLM_BACKEND).
 
 Chaque résultat est comparé à celui de la requête de référence, colonne par colonne
 (noms de colonnes ignorés, tolérance numérique), ce qui accepte des formulations SQL
 différentes tant que les valeurs sont les mêmes.
 
 Usage :
-    python eval/run_eval.py --mode b            # option B seule
-    python eval/run_eval.py --mode both         # A et B
-    python eval/run_eval.py --dry-run           # vérifie la chaîne sans appel à l'API
+    python eval/run_eval.py                     # A et B, moteur auto (API si clé, sinon Claude Code)
+    python eval/run_eval.py --backend claude-cli --mode b
+    python eval/run_eval.py --dry-run           # vérifie la chaîne sans appel au modèle
     python eval/run_eval.py --only q01_filieres_2025 q09_pass_evolution_taux
 
-Chaque appel réel à l'API Anthropic est facturé (ANTHROPIC_API_KEY requise).
+Moteur « api » : usage facturé (ANTHROPIC_API_KEY). Moteur « claude-cli » : quotas de
+l'abonnement Claude ; le coût affiché est alors un équivalent au prix public, non facturé.
 """
 
 from __future__ import annotations
@@ -24,7 +27,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -130,6 +136,7 @@ async def run_b(client: Client, question: str) -> dict:
         "erreur": r.get("erreur"),
         "reponse": r.get("explication"),
         "usage": {**{"cache_write_tokens": 0}, **r.get("usage", {})},
+        "cout_equivalent_api_usd": r.get("cout_equivalent_api_usd"),
         "nb_appels_api": 1 + len(r.get("essais", [])),
         "nb_sql": 1 + len(r.get("essais", [])) if r.get("sql") else 0,
     }
@@ -191,6 +198,87 @@ async def run_a(client: Client, anthropic_client, tools: list[dict], question: s
     }
 
 
+def run_a_cli(question: str) -> dict:
+    """Option A avec Claude Code comme client MCP (abonnement Claude)."""
+    exe = shutil.which("claude")
+    if exe is None:
+        return {"erreur": "commande `claude` introuvable", "usage": {}, "nb_appels_api": 0, "nb_sql": 0}
+    mcp_config = {"mcpServers": {"parcoursup-sql": {
+        # Claude Code ignore « cwd » : le module est trouvé via PYTHONPATH.
+        "command": sys.executable, "args": ["-m", "mcp_server"],
+        "env": {"PYTHONPATH": str(ROOT),
+                "PARCOURSUP_DB": str(Path(os.environ.get("PARCOURSUP_DB", ROOT / "data" / "parcoursup.db")))},
+    }}}
+    workdir = tempfile.mkdtemp(prefix="parcoursup-eval-a-")
+    cmd = [
+        exe, "-p", question,
+        "--append-system-prompt", AGENT_SYSTEM,
+        "--tools", "",
+        "--strict-mcp-config", "--mcp-config", json.dumps(mcp_config),
+        "--allowedTools", "mcp__parcoursup-sql__decrire_schema", "mcp__parcoursup-sql__executer_sql",
+        "--disallowedTools", "mcp__parcoursup-sql__poser_question",   # option A : pas de génération serveur
+        "--permission-prompts", "none",
+        "--no-session-persistence",
+        "--output-format", "stream-json", "--verbose",
+        "--model", MODEL, "--effort", EFFORT,
+    ]
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    try:
+        proc = subprocess.run(cmd, cwd=workdir, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        return {"erreur": "délai dépassé", "usage": {}, "nb_appels_api": 0, "nb_sql": 0}
+
+    calls: dict[str, str] = {}          # tool_use_id -> sql
+    last_ok, last_sql, nb_sql, final = None, None, 0, None
+    for line in proc.stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if ev.get("type") == "assistant":
+            for b in ev["message"].get("content", []):
+                if b.get("type") == "tool_use" and b.get("name", "").endswith("executer_sql"):
+                    calls[b["id"]] = b.get("input", {}).get("sql")
+                    nb_sql += 1
+        elif ev.get("type") == "user":
+            content = ev.get("message", {}).get("content", [])
+            for b in content if isinstance(content, list) else []:
+                if b.get("type") != "tool_result" or b.get("tool_use_id") not in calls:
+                    continue
+                raw = b.get("content")
+                text = "".join(x.get("text", "") for x in raw) if isinstance(raw, list) else str(raw)
+                try:
+                    r = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(r, dict) and "erreur" not in r and not b.get("is_error"):
+                    last_ok, last_sql = r, calls[b["tool_use_id"]]
+        elif ev.get("type") == "result":
+            final = ev
+    if final is None:
+        return {"erreur": f"sortie de Claude Code illisible : {(proc.stderr or proc.stdout)[-300:]}",
+                "usage": {}, "nb_appels_api": 0, "nb_sql": nb_sql}
+    u = final.get("usage", {})
+    out = {
+        "sql": last_sql,
+        "resultat": last_ok,
+        "reponse": final.get("result"),
+        "usage": {
+            "input_tokens": u.get("input_tokens", 0),
+            "output_tokens": u.get("output_tokens", 0),
+            "cache_read_tokens": u.get("cache_read_input_tokens", 0),
+            "cache_write_tokens": u.get("cache_creation_input_tokens", 0),
+        },
+        "cout_equivalent_api_usd": final.get("total_cost_usd"),
+        "nb_appels_api": final.get("num_turns", 0),
+        "nb_sql": nb_sql,
+    }
+    if final.get("is_error"):
+        out["erreur"] = f"Claude Code : {final.get('subtype')} {str(final.get('result'))[:200]}"
+    return out
+
+
 # --------------------------------------------------------------------------- #
 def score(q: dict, ref: dict | None, out: dict) -> tuple[bool | None, str]:
     if q["sql_reference"] is None:
@@ -207,7 +295,12 @@ async def main() -> int:
     ap.add_argument("--mode", choices=["a", "b", "both"], default="both")
     ap.add_argument("--only", nargs="*", help="identifiants de questions à exécuter")
     ap.add_argument("--dry-run", action="store_true", help="utilise la requête de référence comme candidate")
+    ap.add_argument("--backend", choices=["auto", "api", "claude-cli"], default="auto",
+                    help="moteur du modèle (auto : api si ANTHROPIC_API_KEY, sinon claude-cli)")
     args = ap.parse_args()
+    backend = args.backend
+    if backend == "auto":
+        backend = "api" if os.environ.get("ANTHROPIC_API_KEY") else "claude-cli"
 
     questions = json.loads((ROOT / "eval" / "questions.json").read_text(encoding="utf-8"))
     if args.only:
@@ -219,14 +312,18 @@ async def main() -> int:
             for q in questions}
 
     anthropic_client = None
-    if not args.dry_run:
+    if not args.dry_run and backend == "api":
         if not os.environ.get("ANTHROPIC_API_KEY"):
-            print("ANTHROPIC_API_KEY absente : utilisez --dry-run ou définissez la clé.", file=sys.stderr)
+            print("ANTHROPIC_API_KEY absente : utilisez --backend claude-cli ou --dry-run.", file=sys.stderr)
             return 2
         import anthropic
         anthropic_client = anthropic.Anthropic()
+    if not args.dry_run:
+        print(f"Moteur : {backend}, modèle : {MODEL}, effort : {EFFORT}\n")
 
-    params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(ROOT))
+    # Environnement complet transmis au serveur (identifiants de Claude Code ou clé API).
+    params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(ROOT),
+                                   env={**os.environ, "PARCOURSUP_LLM_BACKEND": backend})
     rows = []
     async with Client(params) as client:
         listed = await client.list_tools()
@@ -242,16 +339,21 @@ async def main() -> int:
                            "usage": {}, "nb_appels_api": 0, "nb_sql": 1 if q["sql_reference"] else 0}
                 elif mode == "b":
                     out = await run_b(client, q["question"])
+                elif backend == "claude-cli":
+                    out = await anyio.to_thread.run_sync(run_a_cli, q["question"])
                 else:
                     out = await run_a(client, anthropic_client, tools_a, q["question"])
                 out["duree_s"] = round(time.monotonic() - t0, 1)
                 ok, detail = score(q, refs[q["id"]], out)
-                out.update(id=q["id"], mode=mode.upper(), correct=ok, detail=detail, cout_usd=round(cost(out.get("usage", {})), 4))
+                eq = out.get("cout_equivalent_api_usd")
+                out.update(id=q["id"], mode=mode.upper(), correct=ok, detail=detail,
+                           cout_usd=round(eq if eq is not None else cost(out.get("usage", {})), 4))
                 rows.append(out)
                 mark = {True: "OK ", False: "KO ", None: "?? "}[ok]
                 print(f"{mark} {mode.upper()} {q['id']:34s} {out['duree_s']:6.1f}s ${out['cout_usd']:.4f}  {detail}", flush=True)
 
-    print("\n| Option | Correctes | À vérifier | Durée moy. (s) | Coût total ($) | Appels API moy. |")
+    cost_label = "Coût équiv. API ($, non facturé)" if backend == "claude-cli" else "Coût total ($)"
+    print(f"\n| Option | Correctes | À vérifier | Durée moy. (s) | {cost_label} | Appels modèle moy. |")
     print("|---|---|---|---|---|---|")
     for mode in modes:
         rs = [r for r in rows if r["mode"] == mode.upper()]
@@ -263,7 +365,7 @@ async def main() -> int:
     out_dir = ROOT / "eval" / "results"
     out_dir.mkdir(exist_ok=True)
     path = out_dir / f"{datetime.now():%Y%m%d-%H%M%S}{'-dry' if args.dry_run else ''}.json"
-    path.write_text(json.dumps({"modele": MODEL, "effort": EFFORT, "resultats": rows},
+    path.write_text(json.dumps({"modele": MODEL, "effort": EFFORT, "moteur": backend, "resultats": rows},
                                ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     print(f"\nDétail : {path.relative_to(ROOT)}")
     return 0
