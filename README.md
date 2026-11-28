@@ -45,7 +45,9 @@ Variables d'environnement :
 
 ### Brancher le serveur
 
-Claude Code :
+Sessions Claude Code ouvertes à la racine du dépôt (y compris dans le cloud) : le fichier `.mcp.json` déclare déjà le serveur, lancé par `scripts/run_mcp_server.sh` avec l'environnement `.venv` du dépôt. Il suffit que les dépendances soient installées et la base construite (voir Installation) ; dans le cloud, le script de préparation de l'environnement s'en charge.
+
+Autre emplacement, Claude Code :
 
 ```bash
 claude mcp add parcoursup-sql -e PYTHONPATH=/chemin/vers/mcp_sql -- /chemin/vers/mcp_sql/.venv/bin/python -m mcp_server
