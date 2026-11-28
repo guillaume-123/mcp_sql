@@ -1,0 +1,6 @@
+# Données générées : reconstruites par scripts/build_db.py
+data/raw/
+data/*.db
+data/*.db.tmp
+__pycache__/
+.venv/
