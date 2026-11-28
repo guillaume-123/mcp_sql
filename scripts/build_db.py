@@ -359,16 +359,20 @@ def build(con: sqlite3.Connection) -> None:
         srows.append((to_int(r["annee_du_bac"]), r["doublette"], 1, r["formation"], r["formation"],
                       to_int(r["voeux"]), to_int(r["propositions_d_admissions"]), to_int(r["acceptations"])))
     for r in read_csv(SPECIALITES["2025"]):
-        srows.append((to_int(r["annee_du_bac"]), r["doublette"], to_int(r["niveau_d_agregation"]),
-                      to_text(r["regroupement_de_formations"]), r["formation"],
+        niveau = to_int(r["niveau_d_agregation"])
+        regroupement = to_text(r["regroupement_de_formations"])
+        # En 2025, le niveau 1 porte le libellé générique « Ensemble regroupement de
+        # formations » : on y met le nom du regroupement, comme en 2021-2024.
+        formation = regroupement if niveau == 1 and regroupement else r["formation"]
+        srows.append((to_int(r["annee_du_bac"]), r["doublette"], niveau, regroupement, formation,
                       to_int(r["voeux"]), to_int(r["propositions_d_admissions"]), to_int(r["acceptations"])))
     cur.executemany("INSERT INTO specialites_bac_general VALUES (?, ?, ?, ?, ?, ?, ?, ?)", srows)
     dico += [
         ("specialites_bac_general", "annee_bac", "Année du bac = session Parcoursup (2021 à 2025)"),
-        ("specialites_bac_general", "doublette", "Couple d'enseignements de spécialité de terminale (ex. « Mathématiques,Physique-Chimie »)"),
+        ("specialites_bac_general", "doublette", "Couple d'enseignements de spécialité de terminale, séparés par une virgule (ex. « Mathématiques Spécialité,Physique-Chimie Spécialité »). Libellés longs et non normalisés : filtrer avec LIKE."),
         ("specialites_bac_general", "niveau_agregation", "0 = ensemble des bacheliers ; 1 = regroupement de formations ; 2 = formation détaillée (niveau 2 disponible seulement en 2025). Ne pas additionner des niveaux différents."),
         ("specialites_bac_general", "regroupement", "Regroupement de formations (ex. « BTS Production », « CPGE S »). Pas de clé vers formation : jointure seulement par libellé, approximative."),
-        ("specialites_bac_general", "formation", "Libellé de la formation ou du regroupement"),
+        ("specialites_bac_general", "formation", "Libellé de la formation (niveau 2) ou du regroupement (niveau 1, identique à regroupement)"),
         ("specialites_bac_general", "nb_candidats", "Nombre de bacheliers généraux ayant confirmé au moins un vœu"),
         ("specialites_bac_general", "nb_propositions", "Nombre ayant reçu au moins une proposition d'admission"),
         ("specialites_bac_general", "nb_acceptations", "Nombre ayant accepté une proposition d'admission"),

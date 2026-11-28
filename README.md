@@ -88,3 +88,20 @@ Le script `scripts/build_db.py` (sans dépendance externe) télécharge les fich
 - Les attributs descriptifs de `formation` et `etablissement` sont ceux de la session la plus récente ; le code UAI et la sélectivité propres à chaque session sont dans `voeux_admissions`.
 - `specialites_bac_general` n'a pas de clé vers `formation` (agrégats par type de formation).
 - Les critères d'examen des vœux (« attendus ») ne sont pas publiés dans ces jeux de données.
+
+## Évaluation : option A contre option B
+
+`eval/questions.json` contient 13 questions de référence (agrégations, jointures, évolutions pluriannuelles, pièges de définition, question hors périmètre), chacune avec une requête SQL de référence vérifiée.
+
+```bash
+.venv/bin/python eval/run_eval.py --dry-run          # vérifie la chaîne, sans appel à l'API
+.venv/bin/python eval/run_eval.py --mode both        # A et B (payant, ANTHROPIC_API_KEY requise)
+.venv/bin/python eval/run_eval.py --mode b --only q09_pass_evolution_taux
+```
+
+- **Option A** : un agent Claude utilise les outils MCP `decrire_schema` et `executer_sql` via un vrai client MCP ; le dernier `executer_sql` réussi est retenu.
+- **Option B** : l'outil `poser_question`.
+- **Notation** : le résultat est comparé à celui de la référence colonne par colonne (noms ignorés, tolérance numérique de 0,1 ou 0,5 %). Mesures : exactitude, durée, nombre d'appels à l'API, coût estimé (tarifs Opus 5.5).
+- **Limites** : 13 questions ne suffisent pas à conclure statistiquement ; une réponse juste sous une autre forme (ex. pourcentage exprimé en fraction) est comptée fausse ; la question hors périmètre n'est notée automatiquement que si aucune requête n'est exécutée.
+
+Les résultats détaillés sont écrits dans `eval/results/` (non versionné).

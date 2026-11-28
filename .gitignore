@@ -4,3 +4,4 @@ data/*.db
 data/*.db.tmp
 __pycache__/
 .venv/
+eval/results/

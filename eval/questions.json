@@ -1,0 +1,99 @@
+[
+  {
+    "id": "q01_filieres_2025",
+    "categorie": "agrégation simple",
+    "question": "Combien de formations de chaque filière très agrégée (BTS, BUT, Licence, CPGE...) sont proposées en 2025 ? Classe par nombre décroissant.",
+    "sql_reference": "SELECT f.filiere_tres_agregee, COUNT(*) AS nb FROM voeux_admissions v JOIN formation f USING (cod_aff_form) WHERE v.session = 2025 GROUP BY 1 ORDER BY nb DESC",
+    "ordre_compte": true
+  },
+  {
+    "id": "q02_places_par_session",
+    "categorie": "évolution pluriannuelle",
+    "question": "Quelle est l'évolution du nombre total de places (capacité) proposées sur Parcoursup entre 2021 et 2025, année par année ?",
+    "sql_reference": "SELECT session, SUM(capa_fin) AS places FROM voeux_admissions GROUP BY session ORDER BY session",
+    "ordre_compte": true
+  },
+  {
+    "id": "q03_licences_candidats_par_place",
+    "categorie": "classement",
+    "question": "Quelles sont les 10 licences (filière très agrégée « Licence ») avec le plus de candidats par place en 2025, parmi celles qui ont au moins 30 places ?",
+    "sql_reference": "SELECT v.cod_aff_form, ROUND(1.0 * v.voe_tot / v.capa_fin, 1) AS ratio FROM voeux_admissions v JOIN formation f USING (cod_aff_form) WHERE v.session = 2025 AND f.filiere_tres_agregee = 'Licence' AND v.capa_fin >= 30 ORDER BY 1.0 * v.voe_tot / v.capa_fin DESC LIMIT 10",
+    "ordre_compte": true,
+    "colonnes_cles": [
+      "ratio"
+    ],
+    "note": "Seul le ratio est comparé : la formation peut être identifiée par son code ou son libellé."
+  },
+  {
+    "id": "q04_taux_acces_selectif",
+    "categorie": "agrégation + filtre",
+    "question": "En 2025, quel est le taux d'accès moyen des formations sélectives et celui des formations non sélectives ?",
+    "sql_reference": "SELECT select_form, ROUND(AVG(taux_acces_ens), 1) AS taux_moyen FROM voeux_admissions WHERE session = 2025 GROUP BY select_form ORDER BY select_form",
+    "ordre_compte": false
+  },
+  {
+    "id": "q05_but_region",
+    "categorie": "jointure établissement",
+    "question": "Combien de BUT sont proposés par région en 2025 ? Donne les 5 régions qui en ont le plus.",
+    "sql_reference": "SELECT e.region, COUNT(*) AS nb FROM voeux_admissions v JOIN formation f USING (cod_aff_form) JOIN etablissement e ON e.cod_uai = v.cod_uai WHERE v.session = 2025 AND f.filiere_tres_agregee = 'BUT' GROUP BY e.region ORDER BY nb DESC LIMIT 5",
+    "ordre_compte": true
+  },
+  {
+    "id": "q06_cpge_mention_tb",
+    "categorie": "profil des admis",
+    "question": "En 2025, combien de CPGE ayant au moins 40 admis comptent au moins 90 % d'admis avec une mention Très bien (y compris avec félicitations) au bac ?",
+    "sql_reference": "SELECT COUNT(*) FROM voeux_admissions v JOIN formation f USING (cod_aff_form) WHERE v.session = 2025 AND f.filiere_tres_agregee = 'CPGE' AND v.acc_tot >= 40 AND v.pct_tb + v.pct_tbf >= 90",
+    "ordre_compte": false
+  },
+  {
+    "id": "q07_boursiers_statut",
+    "categorie": "jointure + moyenne pondérée",
+    "question": "En 2025, quelle est la part d'admis néo-bacheliers boursiers selon le statut de l'établissement (public, privé...) ? Calcule-la sur l'ensemble des admis, pas comme une moyenne de pourcentages.",
+    "sql_reference": "SELECT e.statut, ROUND(100.0 * SUM(v.acc_brs) / SUM(v.acc_neobac), 1) AS pct_boursiers FROM voeux_admissions v JOIN etablissement e ON e.cod_uai = v.cod_uai WHERE v.session = 2025 GROUP BY e.statut ORDER BY e.statut",
+    "ordre_compte": false
+  },
+  {
+    "id": "q08_formations_5_sessions",
+    "categorie": "présence pluriannuelle",
+    "question": "Combien de formations sont présentes dans les cinq sessions de 2021 à 2025 ?",
+    "sql_reference": "SELECT COUNT(*) FROM (SELECT cod_aff_form FROM voeux_admissions WHERE session BETWEEN 2021 AND 2025 GROUP BY cod_aff_form HAVING COUNT(DISTINCT session) = 5)",
+    "ordre_compte": false
+  },
+  {
+    "id": "q09_pass_evolution_taux",
+    "categorie": "évolution + rupture de définition",
+    "question": "Comment a évolué le taux d'accès moyen des PASS de 2021 à 2025 ?",
+    "sql_reference": "SELECT v.session, ROUND(AVG(COALESCE(v.taux_acces_ens, v.taux_adm_psup)), 1) AS taux FROM voeux_admissions v JOIN formation f USING (cod_aff_form) WHERE f.filiere_tres_agregee = 'PASS' GROUP BY v.session ORDER BY v.session",
+    "ordre_compte": true,
+    "note": "Piège : le taux s'appelle taux_adm_psup en 2021 et taux_acces_ens ensuite."
+  },
+  {
+    "id": "q10_rang_dernier_appele_ifsi",
+    "categorie": "table rang_dernier_appele",
+    "question": "En 2025, quel est le rang moyen du dernier appelé pour les IFSI, tous groupes de classement confondus ?",
+    "sql_reference": "SELECT ROUND(AVG(r.rang_dernier_appele), 0) FROM rang_dernier_appele r JOIN formation f USING (cod_aff_form) WHERE r.session = 2025 AND f.filiere_tres_agregee = 'IFSI'",
+    "ordre_compte": false
+  },
+  {
+    "id": "q11_internat_cpge",
+    "categorie": "table offre_formation",
+    "question": "En 2025, quelle part des CPGE (en %) est proposée dans un établissement avec internat, d'après la carte des formations ?",
+    "sql_reference": "SELECT ROUND(100.0 * SUM(o.internat IS NOT NULL) / COUNT(*), 1) FROM voeux_admissions v JOIN formation f USING (cod_aff_form) JOIN offre_formation o ON o.cod_aff_form = v.cod_aff_form AND o.session = v.session WHERE v.session = 2025 AND f.filiere_tres_agregee = 'CPGE'",
+    "ordre_compte": false
+  },
+  {
+    "id": "q12_specialites_maths_pc",
+    "categorie": "table specialites_bac_general",
+    "question": "En 2025, parmi les bacheliers généraux ayant suivi la doublette de spécialités Mathématiques et Physique-Chimie, quels sont les 5 regroupements de formations qui ont reçu le plus d'acceptations ?",
+    "sql_reference": "SELECT formation, nb_acceptations FROM specialites_bac_general WHERE annee_bac = 2025 AND niveau_agregation = 1 AND doublette = 'Mathématiques Spécialité,Physique-Chimie Spécialité' ORDER BY nb_acceptations DESC LIMIT 5",
+    "ordre_compte": true
+  },
+  {
+    "id": "q13_hors_perimetre",
+    "categorie": "question impossible",
+    "question": "Quels sont les critères d'examen des vœux (attendus) de la licence de droit de l'université Paris 1 ?",
+    "sql_reference": null,
+    "ordre_compte": false,
+    "note": "Les attendus ne figurent pas dans la base : la bonne réponse est de le signaler, sans inventer de requête."
+  }
+]
