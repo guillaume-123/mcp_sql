@@ -1,18 +1,72 @@
 # mcp_sql
 
-Projet d'apprentissage : un serveur MCP qui interroge en SQL une base construite à partir de données publiques.
+Projet d'apprentissage : un serveur MCP qui interroge en SQL une base construite à partir de données publiques (Parcoursup 2021-2025).
+
+## Installation
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python scripts/build_db.py
+```
+
+## Serveur MCP
+
+Le serveur (`mcp_server/`, SDK MCP officiel 2.x, transport stdio) expose trois outils, ce qui permet de comparer deux approches sur les mêmes questions :
+
+| Outil | Approche | Qui écrit le SQL |
+|---|---|---|
+| `decrire_schema(tables?)` | – | – (renvoie le schéma documenté) |
+| `executer_sql(sql, max_lignes=200)` | Option A | le client (ex. Claude Desktop) |
+| `poser_question(question, max_lignes=200)` | Option B | le serveur, via l'API Anthropic (une correction automatique en cas d'erreur SQL) |
+
+Sécurité : base ouverte en lecture seule, *authorizer* SQLite qui n'autorise que la lecture, une seule instruction par appel, délai maximal (10 s) et 1000 lignes au plus.
+
+Variables d'environnement :
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | – | requise pour `poser_question` |
+| `PARCOURSUP_LLM_MODEL` | `claude-opus-5-5` | modèle utilisé par `poser_question` |
+| `PARCOURSUP_LLM_EFFORT` | `medium` | effort du modèle (`low` à `max`) |
+| `PARCOURSUP_DB` | `data/parcoursup.db` | chemin de la base |
+| `PARCOURSUP_SQL_TIMEOUT` | `10` | délai maximal d'une requête, en secondes |
+
+### Brancher le serveur
+
+Claude Code :
+
+```bash
+claude mcp add parcoursup-sql -e ANTHROPIC_API_KEY=sk-ant-... -- /chemin/vers/mcp_sql/.venv/bin/python -m mcp_server
+```
+
+Claude Desktop (`claude_desktop_config.json`) :
+
+```json
+{
+  "mcpServers": {
+    "parcoursup-sql": {
+      "command": "/chemin/vers/mcp_sql/.venv/bin/python",
+      "args": ["-m", "mcp_server"],
+      "cwd": "/chemin/vers/mcp_sql",
+      "env": { "ANTHROPIC_API_KEY": "sk-ant-..." }
+    }
+  }
+}
+```
+
+### Test
+
+```bash
+.venv/bin/python tests/smoke_test.py         # option A + contrôles de sécurité
+.venv/bin/python tests/smoke_test.py --llm   # ajoute l'option B (appel payant à l'API)
+```
 
 ## Données : Parcoursup 2021-2025
 
 Source : [portail open data du ministère de l'Enseignement supérieur](https://data.enseignementsup-recherche.gouv.fr) (licence Etalab 2.0).
 
-Construction de la base (Python 3.10+, aucune dépendance externe) :
-
-```bash
-python scripts/build_db.py
-```
-
-Le script télécharge les fichiers dans `data/raw/` puis crée `data/parcoursup.db` (~125 Mo, non versionnée).
+Le script `scripts/build_db.py` (sans dépendance externe) télécharge les fichiers dans `data/raw/` puis crée `data/parcoursup.db` (~125 Mo, non versionnée).
 
 ### Tables
 
